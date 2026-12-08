@@ -1,14 +1,17 @@
 import React, { useState, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { toast } from 'react-toastify';
 import moment from 'moment';
+import { getApiErrorMessage } from '../../utils/apiError';
 import './Expenses.css';
 
 const Expenses = () => {
+  const location = useLocation();
   const [expenses, setExpenses] = useState([]);
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
+  const [showForm, setShowForm] = useState(location.pathname.endsWith('/new'));
   const [editingExpense, setEditingExpense] = useState(null);
   const [formData, setFormData] = useState({
     project: '',
@@ -53,11 +56,16 @@ const Expenses = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
+      const payload = {
+        ...formData,
+        project: formData.project || null,
+        amount: parseFloat(formData.amount)
+      };
       if (editingExpense) {
-        await axios.put(`/api/expenses/${editingExpense._id}`, formData);
+        await axios.put(`/api/expenses/${editingExpense._id}`, payload);
         toast.success('Expense updated!');
       } else {
-        await axios.post('/api/expenses', formData);
+        await axios.post('/api/expenses', payload);
         toast.success('Expense added!');
       }
       setShowForm(false);
@@ -65,7 +73,7 @@ const Expenses = () => {
       resetForm();
       fetchExpenses();
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Failed to save expense');
+      toast.error(getApiErrorMessage(error, 'Failed to save expense'));
     }
   };
 

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'react-toastify';
 import moment from 'moment';
+import { getApiErrorMessage } from '../../utils/apiError';
 import './Payments.css';
 
 const Payments = () => {
@@ -37,27 +38,44 @@ const Payments = () => {
   const fetchInvoices = async () => {
     try {
       const res = await axios.get('/api/invoices');
-      setInvoices(res.data.invoices.filter(inv => inv.status !== 'paid' || inv.paidAmount < inv.total));
+      setInvoices(
+        res.data.invoices.filter(
+          inv => inv.status !== 'paid' && inv.status !== 'cancelled' && (inv.paidAmount || 0) < inv.total
+        )
+      );
     } catch (error) {
       toast.error('Failed to load invoices');
     }
   };
 
   const handleChange = (e) => {
+    if (e.target.name === 'invoice') {
+      const selected = invoices.find(inv => inv._id === e.target.value);
+      const due = selected ? Math.max(0, selected.total - (selected.paidAmount || 0)) : '';
+      setFormData({
+        ...formData,
+        invoice: e.target.value,
+        amount: selected && !formData.amount ? due.toFixed(2) : formData.amount
+      });
+      return;
+    }
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
-      await axios.post('/api/payments', formData);
+      await axios.post('/api/payments', {
+        ...formData,
+        amount: parseFloat(formData.amount)
+      });
       toast.success('Payment recorded!');
       setShowForm(false);
       resetForm();
       fetchPayments();
       fetchInvoices();
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Failed to save payment');
+      toast.error(getApiErrorMessage(error, 'Failed to save payment'));
     }
   };
 
@@ -114,7 +132,7 @@ const Payments = () => {
               </div>
               <div className="form-group">
                 <label>Amount *</label>
-                <input type="number" name="amount" value={formData.amount} onChange={handleChange} step="0.01" min="0" required />
+                <input type="number" name="amount" value={formData.amount} onChange={handleChange} step="0.01" min="0.01" required />
               </div>
             </div>
             <div className="form-row">

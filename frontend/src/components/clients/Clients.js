@@ -1,12 +1,15 @@
 import React, { useState, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { toast } from 'react-toastify';
+import { getApiErrorMessage } from '../../utils/apiError';
 import './Clients.css';
 
 const Clients = () => {
+  const location = useLocation();
   const [clients, setClients] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
+  const [showForm, setShowForm] = useState(location.pathname.endsWith('/new'));
   const [editingClient, setEditingClient] = useState(null);
   const [formData, setFormData] = useState({
     name: '',
@@ -66,7 +69,7 @@ const Clients = () => {
       resetForm();
       fetchClients();
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Failed to save client');
+      toast.error(getApiErrorMessage(error, 'Failed to save client'));
     }
   };
 

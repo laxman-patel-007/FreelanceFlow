@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'react-toastify';
 import moment from 'moment';
+import { getApiErrorMessage } from '../../utils/apiError';
 import './Projects.css';
 
 const Projects = () => {
@@ -53,11 +54,18 @@ const Projects = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
+      const payload = {
+        ...formData,
+        hourlyRate: formData.hourlyRate === '' ? 0 : Number(formData.hourlyRate),
+        budget: formData.budget === '' ? null : Number(formData.budget),
+        startDate: formData.startDate || null,
+        endDate: formData.endDate || null
+      };
       if (editingProject) {
-        await axios.put(`/api/projects/${editingProject._id}`, formData);
+        await axios.put(`/api/projects/${editingProject._id}`, payload);
         toast.success('Project updated!');
       } else {
-        await axios.post('/api/projects', formData);
+        await axios.post('/api/projects', payload);
         toast.success('Project added!');
       }
       setShowForm(false);
@@ -65,7 +73,7 @@ const Projects = () => {
       resetForm();
       fetchProjects();
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Failed to save project');
+      toast.error(getApiErrorMessage(error, 'Failed to save project'));
     }
   };
 
@@ -86,10 +94,10 @@ const Projects = () => {
     setEditingProject(project);
     setFormData({
       name: project.name || '',
-      client: project.client._id || project.client || '',
+      client: project.client?._id || project.client || '',
       description: project.description || '',
-      hourlyRate: project.hourlyRate || '',
-      budget: project.budget || '',
+      hourlyRate: project.hourlyRate ?? '',
+      budget: project.budget ?? '',
       startDate: project.startDate ? moment(project.startDate).format('YYYY-MM-DD') : '',
       endDate: project.endDate ? moment(project.endDate).format('YYYY-MM-DD') : '',
       status: project.status || 'active'

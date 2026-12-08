@@ -19,11 +19,13 @@ const Reports = () => {
   const [taxRate, setTaxRate] = useState(25);
 
   const fetchReports = useCallback(async () => {
+    const safeYear = parseInt(taxYear, 10) || moment().year();
+    const safeTaxRate = Number.isNaN(parseFloat(taxRate)) ? 0 : parseFloat(taxRate);
     setLoading(true);
     try {
       const [earningsRes, taxRes, timeRes, invoiceRes] = await Promise.all([
         axios.get('/api/reports/earnings', { params: dateRange }),
-        axios.get('/api/reports/tax-estimate', { params: { year: taxYear, taxRate: taxRate / 100 } }),
+        axios.get('/api/reports/tax-estimate', { params: { year: safeYear, taxRate: safeTaxRate / 100 } }),
         axios.get('/api/reports/time-summary', { params: dateRange }),
         axios.get('/api/reports/invoice-summary', { params: dateRange })
       ]);
@@ -115,7 +117,7 @@ const Reports = () => {
               <input
                 type="number"
                 value={taxYear}
-                onChange={(e) => setTaxYear(parseInt(e.target.value))}
+                onChange={(e) => setTaxYear(e.target.value === '' ? '' : parseInt(e.target.value, 10))}
                 min="2020"
                 max={moment().year() + 1}
               />
@@ -125,7 +127,7 @@ const Reports = () => {
               <input
                 type="number"
                 value={taxRate}
-                onChange={(e) => setTaxRate(parseFloat(e.target.value))}
+                onChange={(e) => setTaxRate(e.target.value === '' ? '' : parseFloat(e.target.value))}
                 min="0"
                 max="100"
                 step="0.1"

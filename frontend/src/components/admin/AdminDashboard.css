@@ -5,7 +5,8 @@
   margin-bottom: 3rem;
 }
 
-.stat-card {
+.admin-stats-grid .stat-card {
+  display: block;
   background: white;
   padding: 1.5rem;
   border-radius: 8px;

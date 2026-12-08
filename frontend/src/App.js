@@ -1,8 +1,9 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import './App.css';
+import './components/shared/Button.css';
 
 import { AuthProvider } from './context/AuthContext';
 import PrivateRoute from './components/PrivateRoute';
@@ -49,6 +50,14 @@ function App() {
               }
             />
             <Route
+              path="/clients/new"
+              element={
+                <PrivateRoute>
+                  <Clients />
+                </PrivateRoute>
+              }
+            />
+            <Route
               path="/projects"
               element={
                 <PrivateRoute>
@@ -73,6 +82,14 @@ function App() {
               }
             />
             <Route
+              path="/invoices/new"
+              element={
+                <PrivateRoute>
+                  <Invoices />
+                </PrivateRoute>
+              }
+            />
+            <Route
               path="/payments"
               element={
                 <PrivateRoute>
@@ -82,6 +99,14 @@ function App() {
             />
             <Route
               path="/expenses"
+              element={
+                <PrivateRoute>
+                  <Expenses />
+                </PrivateRoute>
+              }
+            />
+            <Route
+              path="/expenses/new"
               element={
                 <PrivateRoute>
                   <Expenses />
@@ -114,6 +139,7 @@ function App() {
               }
             />
             <Route path="/" element={<Home />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
           <ToastContainer position="top-right" autoClose={3000} />
 

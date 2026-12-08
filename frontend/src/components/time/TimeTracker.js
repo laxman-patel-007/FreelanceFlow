@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { toast } from 'react-toastify';
 import moment from 'moment';
+import { getApiErrorMessage } from '../../utils/apiError';
 import './TimeTracker.css';
 
 const TimeTracker = () => {
@@ -9,6 +10,7 @@ const TimeTracker = () => {
   const [timeEntries, setTimeEntries] = useState([]);
   const [isRunning, setIsRunning] = useState(false);
   const [elapsedTime, setElapsedTime] = useState(0);
+  const startTimeRef = useRef(null);
   const [currentEntry, setCurrentEntry] = useState({
     project: '',
     description: '',
@@ -28,16 +30,14 @@ const TimeTracker = () => {
   }, []);
 
   useEffect(() => {
-    let interval = null;
-    if (isRunning) {
-      interval = setInterval(() => {
-        setElapsedTime(prev => prev + 1);
-      }, 1000);
-    } else if (!isRunning && elapsedTime !== 0) {
-      clearInterval(interval);
-    }
+    if (!isRunning) return undefined;
+    const interval = setInterval(() => {
+      if (startTimeRef.current) {
+        setElapsedTime(Math.floor((Date.now() - startTimeRef.current) / 1000));
+      }
+    }, 1000);
     return () => clearInterval(interval);
-  }, [isRunning, elapsedTime]);
+  }, [isRunning]);
 
   const fetchProjects = async () => {
     try {
@@ -62,18 +62,24 @@ const TimeTracker = () => {
       toast.error('Please select a project and enter a description');
       return;
     }
+    startTimeRef.current = Date.now() - elapsedTime * 1000;
     setIsRunning(true);
   };
 
   const stopTimer = async () => {
+    const finalElapsed = startTimeRef.current
+      ? Math.max(elapsedTime, Math.floor((Date.now() - startTimeRef.current) / 1000))
+      : elapsedTime;
     setIsRunning(false);
-    if (elapsedTime > 0) {
-      const hours = (elapsedTime / 3600).toFixed(2);
+    startTimeRef.current = null;
+
+    if (finalElapsed > 0) {
+      const hours = Math.max(0.01, parseFloat((finalElapsed / 3600).toFixed(2)));
       try {
         await axios.post('/api/time-entries', {
           project: currentEntry.project,
           description: currentEntry.description,
-          hours: parseFloat(hours),
+          hours,
           date: currentEntry.date
         });
         toast.success('Time entry saved!');
@@ -81,7 +87,8 @@ const TimeTracker = () => {
         setCurrentEntry({ project: '', description: '', date: moment().format('YYYY-MM-DD') });
         fetchTimeEntries();
       } catch (error) {
-        toast.error('Failed to save time entry');
+        setElapsedTime(finalElapsed);
+        toast.error(getApiErrorMessage(error, 'Failed to save time entry'));
       }
     }
   };
@@ -96,13 +103,16 @@ const TimeTracker = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
-      await axios.post('/api/time-entries', formData);
+      await axios.post('/api/time-entries', {
+        ...formData,
+        hours: parseFloat(formData.hours)
+      });
       toast.success('Time entry added!');
       setFormData({ project: '', description: '', hours: '', date: moment().format('YYYY-MM-DD') });
       setShowForm(false);
       fetchTimeEntries();
     } catch (error) {
-      toast.error('Failed to add time entry');
+      toast.error(getApiErrorMessage(error, 'Failed to add time entry'));
     }
   };
 

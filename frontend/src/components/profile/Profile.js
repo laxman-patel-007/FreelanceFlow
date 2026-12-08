@@ -2,6 +2,7 @@ import React, { useState, useContext, useEffect } from 'react';
 import axios from 'axios';
 import { AuthContext } from '../../context/AuthContext';
 import { toast } from 'react-toastify';
+import { getApiErrorMessage } from '../../utils/apiError';
 import './Profile.css';
 
 const Profile = () => {
@@ -30,14 +31,14 @@ const Profile = () => {
         companyName: user.companyName || '',
         phone: user.phone || '',
         taxId: user.taxId || '',
-        hourlyRate: user.hourlyRate || '',
+        hourlyRate: user.hourlyRate ?? '',
         currency: user.currency || 'USD',
-        address: user.address || {
-          street: '',
-          city: '',
-          state: '',
-          zipCode: '',
-          country: ''
+        address: {
+          street: user.address?.street || '',
+          city: user.address?.city || '',
+          state: user.address?.state || '',
+          zipCode: user.address?.zipCode || '',
+          country: user.address?.country || ''
         }
       });
       setLoading(false);
@@ -59,11 +60,15 @@ const Profile = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
-      const res = await axios.put('/api/auth/profile', formData);
+      const payload = {
+        ...formData,
+        hourlyRate: formData.hourlyRate === '' ? 0 : parseFloat(formData.hourlyRate)
+      };
+      const res = await axios.put('/api/auth/profile', payload);
       updateUser(res.data.user);
       toast.success('Profile updated successfully!');
     } catch (error) {
-      toast.error('Failed to update profile');
+      toast.error(getApiErrorMessage(error, 'Failed to update profile'));
     }
   };
 

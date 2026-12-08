@@ -1,15 +1,18 @@
 import React, { useState, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { toast } from 'react-toastify';
 import moment from 'moment';
+import { getApiErrorMessage } from '../../utils/apiError';
 import './Invoices.css';
 
 const Invoices = () => {
+  const location = useLocation();
   const [invoices, setInvoices] = useState([]);
   const [clients, setClients] = useState([]);
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
+  const [showForm, setShowForm] = useState(location.pathname.endsWith('/new'));
   const [editingInvoice, setEditingInvoice] = useState(null);
   const [formData, setFormData] = useState({
     client: '',
@@ -58,14 +61,27 @@ const Invoices = () => {
   };
 
   const handleChange = (e) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
+    const { name, value } = e.target;
+    if (name === 'client') {
+      setFormData(prev => {
+        const selectedProj = projects.find(p => p._id === prev.project);
+        const projClientId = selectedProj?.client?._id || selectedProj?.client || '';
+        return {
+          ...prev,
+          client: value,
+          project: value && projClientId !== value ? '' : prev.project
+        };
+      });
+      return;
+    }
+    setFormData(prev => ({ ...prev, [name]: value }));
   };
 
   const handleItemChange = (index, field, value) => {
     const newItems = [...formData.items];
-    newItems[index][field] = value;
+    newItems[index] = { ...newItems[index], [field]: value };
     if (field === 'quantity' || field === 'rate') {
-      newItems[index].amount = (newItems[index].quantity || 0) * (newItems[index].rate || 0);
+      newItems[index].amount = (parseFloat(newItems[index].quantity) || 0) * (parseFloat(newItems[index].rate) || 0);
     }
     setFormData({ ...formData, items: newItems });
   };
@@ -78,23 +94,35 @@ const Invoices = () => {
   };
 
   const removeItem = (index) => {
+    if (formData.items.length <= 1) {
+      toast.error('An invoice must have at least one item');
+      return;
+    }
     const newItems = formData.items.filter((_, i) => i !== index);
     setFormData({ ...formData, items: newItems });
   };
 
   const calculateTotal = () => {
-    const subtotal = formData.items.reduce((sum, item) => sum + (item.amount || 0), 0);
-    const taxAmount = subtotal * (formData.taxRate || 0) / 100;
-    return subtotal + taxAmount - (formData.discount || 0);
+    const subtotal = formData.items.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
+    const taxRate = parseFloat(formData.taxRate) || 0;
+    const discount = parseFloat(formData.discount) || 0;
+    const taxAmount = (subtotal * taxRate) / 100;
+    return subtotal + taxAmount - discount;
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
+      const subtotal = formData.items.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
+      const taxRate = parseFloat(formData.taxRate) || 0;
+      const discount = parseFloat(formData.discount) || 0;
       const invoiceData = {
         ...formData,
-        subtotal: formData.items.reduce((sum, item) => sum + (item.amount || 0), 0),
-        taxAmount: formData.items.reduce((sum, item) => sum + (item.amount || 0), 0) * (formData.taxRate || 0) / 100,
+        project: formData.project || null,
+        taxRate,
+        discount,
+        subtotal,
+        taxAmount: (subtotal * taxRate) / 100,
         total: calculateTotal()
       };
 
@@ -110,7 +138,7 @@ const Invoices = () => {
       resetForm();
       fetchInvoices();
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Failed to save invoice');
+      toast.error(getApiErrorMessage(error, 'Failed to save invoice'));
     }
   };
 
@@ -127,28 +155,64 @@ const Invoices = () => {
     });
   };
 
+  const handleEdit = (invoice) => {
+    setEditingInvoice(invoice);
+    setFormData({
+      client: invoice.client?._id || invoice.client || '',
+      project: invoice.project?._id || invoice.project || '',
+      dueDate: invoice.dueDate ? moment(invoice.dueDate).format('YYYY-MM-DD') : '',
+      taxRate: invoice.taxRate ?? 0,
+      discount: invoice.discount ?? 0,
+      notes: invoice.notes || '',
+      terms: invoice.terms || '',
+      items:
+        invoice.items && invoice.items.length > 0
+          ? invoice.items.map(item => ({
+              description: item.description || '',
+              quantity: item.quantity ?? 1,
+              rate: item.rate ?? 0,
+              amount: item.amount ?? 0
+            }))
+          : [{ description: '', quantity: 1, rate: 0, amount: 0 }]
+    });
+    setShowForm(true);
+  };
+
+  const handleDelete = async (invoiceId) => {
+    if (window.confirm('Are you sure you want to delete this invoice?')) {
+      try {
+        await axios.delete(`/api/invoices/${invoiceId}`);
+        toast.success('Invoice deleted');
+        fetchInvoices();
+      } catch (error) {
+        toast.error(getApiErrorMessage(error, 'Failed to delete invoice'));
+      }
+    }
+  };
+
   const handleStatusChange = async (invoiceId, newStatus) => {
     try {
       await axios.put(`/api/invoices/${invoiceId}/status`, { status: newStatus });
       toast.success('Invoice status updated');
       fetchInvoices();
     } catch (error) {
-      toast.error('Failed to update status');
+      toast.error(getApiErrorMessage(error, 'Failed to update status'));
     }
   };
 
-  const downloadPDF = async (invoiceId) => {
+  const downloadPDF = async (invoice) => {
     try {
-      const res = await axios.get(`/api/invoices/${invoiceId}/pdf`, {
+      const res = await axios.get(`/api/invoices/${invoice._id}/pdf`, {
         responseType: 'blob'
       });
-      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
       const link = document.createElement('a');
       link.href = url;
-      link.setAttribute('download', `invoice-${invoiceId}.pdf`);
+      link.setAttribute('download', `invoice-${invoice.invoiceNumber || invoice._id}.pdf`);
       document.body.appendChild(link);
       link.click();
       link.remove();
+      window.URL.revokeObjectURL(url);
     } catch (error) {
       toast.error('Failed to generate PDF');
     }
@@ -194,9 +258,11 @@ const Invoices = () => {
                 <label>Project</label>
                 <select name="project" value={formData.project} onChange={handleChange}>
                   <option value="">Select a project</option>
-                  {projects.filter(p => p.client === formData.client || !formData.client).map(project => (
-                    <option key={project._id} value={project._id}>{project.name}</option>
-                  ))}
+                  {projects
+                    .filter(p => !formData.client || (p.client?._id || p.client) === formData.client)
+                    .map(project => (
+                      <option key={project._id} value={project._id}>{project.name}</option>
+                    ))}
                 </select>
               </div>
               <div className="form-group">
@@ -294,6 +360,7 @@ const Invoices = () => {
                 </div>
               </div>
               <div className="invoice-details">
+                {invoice.project?.name && <p><strong>Project:</strong> {invoice.project.name}</p>}
                 <p><strong>Issue Date:</strong> {moment(invoice.issueDate).format('MMM DD, YYYY')}</p>
                 <p><strong>Due Date:</strong> {moment(invoice.dueDate).format('MMM DD, YYYY')}</p>
                 <p><strong>Total:</strong> ${invoice.total.toFixed(2)}</p>
@@ -302,13 +369,15 @@ const Invoices = () => {
                 )}
               </div>
               <div className="invoice-actions">
-                <button onClick={() => downloadPDF(invoice._id)} className="btn btn-sm btn-primary">Download PDF</button>
+                <button onClick={() => downloadPDF(invoice)} className="btn btn-sm btn-primary">Download PDF</button>
+                <button onClick={() => handleEdit(invoice)} className="btn btn-sm btn-secondary">Edit</button>
                 {invoice.status === 'draft' && (
                   <button onClick={() => handleStatusChange(invoice._id, 'sent')} className="btn btn-sm btn-success">Mark as Sent</button>
                 )}
-                {invoice.status === 'sent' && (
+                {(invoice.status === 'sent' || invoice.status === 'overdue') && (
                   <button onClick={() => handleStatusChange(invoice._id, 'paid')} className="btn btn-sm btn-success">Mark as Paid</button>
                 )}
+                <button onClick={() => handleDelete(invoice._id)} className="btn btn-sm btn-danger">Delete</button>
               </div>
             </div>
           ))
