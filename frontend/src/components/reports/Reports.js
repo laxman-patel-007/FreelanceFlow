@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { toast } from 'react-toastify';
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
@@ -18,11 +18,7 @@ const Reports = () => {
   const [taxYear, setTaxYear] = useState(moment().year());
   const [taxRate, setTaxRate] = useState(25);
 
-  useEffect(() => {
-    fetchReports();
-  }, [dateRange, taxYear, taxRate]);
-
-  const fetchReports = async () => {
+  const fetchReports = useCallback(async () => {
     setLoading(true);
     try {
       const [earningsRes, taxRes, timeRes, invoiceRes] = await Promise.all([
@@ -41,7 +37,11 @@ const Reports = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [dateRange, taxYear, taxRate]);
+
+  useEffect(() => {
+    fetchReports();
+  }, [fetchReports]);
 
   const prepareMonthlyData = () => {
     if (!earnings?.monthlyEarnings) return [];
