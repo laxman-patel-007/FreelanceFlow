@@ -1,10 +1,12 @@
 const express = require('express');
-const { body, validationResult } = require('express-validator');
+const { body } = require('express-validator');
 const TimeEntry = require('../models/TimeEntry');
 const Project = require('../models/Project');
 const { protect } = require('../middleware/auth');
+const { isValidObjectId, handleValidation, pickFields, normalizeOptionalNumber } = require('../utils/routeHelpers');
 
 const router = express.Router();
+const ALLOWED_TIME_FIELDS = ['project', 'description', 'hours', 'date', 'hourlyRate', 'billable'];
 
 // All routes are protected
 router.use(protect);
@@ -42,10 +44,13 @@ router.get('/', async (req, res) => {
 // @access  Private
 router.get('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Time entry not found' });
+    }
     const timeEntry = await TimeEntry.findOne({ _id: req.params.id, user: req.user.id })
       .populate('project', 'name')
       .populate('client', 'name');
-    
+
     if (!timeEntry) {
       return res.status(404).json({ message: 'Time entry not found' });
     }
@@ -61,14 +66,14 @@ router.get('/:id', async (req, res) => {
 // @access  Private
 router.post('/', [
   body('description').trim().notEmpty().withMessage('Description is required'),
-  body('hours').isFloat({ min: 0 }).withMessage('Hours must be a positive number'),
+  body('hours').isFloat({ gt: 0 }).withMessage('Hours must be greater than 0'),
   body('project').notEmpty().withMessage('Project is required'),
   body('date').optional().isISO8601().withMessage('Date must be valid')
 ], async (req, res) => {
   try {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
+    if (handleValidation(req, res)) return;
+    if (!isValidObjectId(req.body.project)) {
+      return res.status(404).json({ message: 'Project not found' });
     }
 
     // Verify project belongs to user
@@ -77,11 +82,15 @@ router.post('/', [
       return res.status(404).json({ message: 'Project not found' });
     }
 
+    const payload = pickFields(req.body, ALLOWED_TIME_FIELDS);
+    payload.hours = Number(payload.hours);
+    const hourlyRate = normalizeOptionalNumber(payload.hourlyRate);
+
     const timeEntry = await TimeEntry.create({
-      ...req.body,
+      ...payload,
       user: req.user.id,
       client: project.client,
-      hourlyRate: req.body.hourlyRate || project.hourlyRate || req.user.hourlyRate || 0
+      hourlyRate: hourlyRate ?? project.hourlyRate ?? req.user.hourlyRate ?? 0
     });
 
     const populatedEntry = await TimeEntry.findById(timeEntry._id)
@@ -97,8 +106,15 @@ router.post('/', [
 // @route   PUT /api/time-entries/:id
 // @desc    Update time entry
 // @access  Private
-router.put('/:id', async (req, res) => {
+router.put('/:id', [
+  body('hours').optional().isFloat({ gt: 0 }).withMessage('Hours must be greater than 0')
+], async (req, res) => {
   try {
+    if (handleValidation(req, res)) return;
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Time entry not found' });
+    }
+
     let timeEntry = await TimeEntry.findById(req.params.id);
 
     if (!timeEntry) {
@@ -110,7 +126,19 @@ router.put('/:id', async (req, res) => {
       return res.status(401).json({ message: 'Not authorized' });
     }
 
-    timeEntry = await TimeEntry.findByIdAndUpdate(req.params.id, req.body, {
+    const payload = pickFields(req.body, ALLOWED_TIME_FIELDS);
+    if (payload.project) {
+      if (!isValidObjectId(payload.project)) {
+        return res.status(404).json({ message: 'Project not found' });
+      }
+      const project = await Project.findOne({ _id: payload.project, user: req.user.id });
+      if (!project) {
+        return res.status(404).json({ message: 'Project not found' });
+      }
+      payload.client = project.client;
+    }
+
+    timeEntry = await TimeEntry.findByIdAndUpdate(req.params.id, payload, {
       new: true,
       runValidators: true
     }).populate('project', 'name').populate('client', 'name');
@@ -126,6 +154,9 @@ router.put('/:id', async (req, res) => {
 // @access  Private
 router.delete('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Time entry not found' });
+    }
     const timeEntry = await TimeEntry.findById(req.params.id);
 
     if (!timeEntry) {

@@ -1,10 +1,44 @@
 const express = require('express');
-const { body, validationResult } = require('express-validator');
+const { body } = require('express-validator');
 const Project = require('../models/Project');
 const Client = require('../models/Client');
 const { protect } = require('../middleware/auth');
+const {
+  isValidObjectId,
+  handleValidation,
+  pickFields,
+  normalizeOptionalValue,
+  normalizeOptionalNumber
+} = require('../utils/routeHelpers');
 
 const router = express.Router();
+const ALLOWED_PROJECT_FIELDS = [
+  'name',
+  'client',
+  'description',
+  'hourlyRate',
+  'budget',
+  'startDate',
+  'endDate',
+  'status'
+];
+
+function sanitizeProjectPayload(bodyData) {
+  const payload = pickFields(bodyData, ALLOWED_PROJECT_FIELDS);
+  if ('hourlyRate' in payload) {
+    payload.hourlyRate = normalizeOptionalNumber(payload.hourlyRate, 0);
+  }
+  if ('budget' in payload) {
+    payload.budget = normalizeOptionalNumber(payload.budget, null);
+  }
+  if ('startDate' in payload) {
+    payload.startDate = normalizeOptionalValue(payload.startDate);
+  }
+  if ('endDate' in payload) {
+    payload.endDate = normalizeOptionalValue(payload.endDate);
+  }
+  return payload;
+}
 
 // All routes are protected
 router.use(protect);
@@ -28,9 +62,12 @@ router.get('/', async (req, res) => {
 // @access  Private
 router.get('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Project not found' });
+    }
     const project = await Project.findOne({ _id: req.params.id, user: req.user.id })
       .populate('client', 'name email phone company address');
-    
+
     if (!project) {
       return res.status(404).json({ message: 'Project not found' });
     }
@@ -49,9 +86,10 @@ router.post('/', [
   body('client').notEmpty().withMessage('Client is required')
 ], async (req, res) => {
   try {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
+    if (handleValidation(req, res)) return;
+
+    if (!isValidObjectId(req.body.client)) {
+      return res.status(404).json({ message: 'Client not found' });
     }
 
     // Verify client belongs to user
@@ -60,8 +98,9 @@ router.post('/', [
       return res.status(404).json({ message: 'Client not found' });
     }
 
+    const payload = sanitizeProjectPayload(req.body);
     const project = await Project.create({
-      ...req.body,
+      ...payload,
       user: req.user.id
     });
 
@@ -77,8 +116,15 @@ router.post('/', [
 // @route   PUT /api/projects/:id
 // @desc    Update project
 // @access  Private
-router.put('/:id', async (req, res) => {
+router.put('/:id', [
+  body('name').optional().trim().notEmpty().withMessage('Project name cannot be empty')
+], async (req, res) => {
   try {
+    if (handleValidation(req, res)) return;
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Project not found' });
+    }
+
     let project = await Project.findById(req.params.id);
 
     if (!project) {
@@ -90,7 +136,18 @@ router.put('/:id', async (req, res) => {
       return res.status(401).json({ message: 'Not authorized' });
     }
 
-    project = await Project.findByIdAndUpdate(req.params.id, req.body, {
+    const payload = sanitizeProjectPayload(req.body);
+    if (payload.client) {
+      if (!isValidObjectId(payload.client)) {
+        return res.status(404).json({ message: 'Client not found' });
+      }
+      const client = await Client.findOne({ _id: payload.client, user: req.user.id });
+      if (!client) {
+        return res.status(404).json({ message: 'Client not found' });
+      }
+    }
+
+    project = await Project.findByIdAndUpdate(req.params.id, payload, {
       new: true,
       runValidators: true
     }).populate('client', 'name email');
@@ -106,6 +163,9 @@ router.put('/:id', async (req, res) => {
 // @access  Private
 router.delete('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Project not found' });
+    }
     const project = await Project.findById(req.params.id);
 
     if (!project) {

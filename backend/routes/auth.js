@@ -14,6 +14,21 @@ const generateToken = (id) => {
   });
 };
 
+// Format safe user payload without password
+const formatUserResponse = (user) => ({
+  id: user._id,
+  _id: user._id,
+  name: user.name,
+  email: user.email,
+  role: user.role,
+  companyName: user.companyName,
+  address: user.address,
+  phone: user.phone,
+  taxId: user.taxId,
+  hourlyRate: user.hourlyRate,
+  currency: user.currency
+});
+
 // @route   POST /api/auth/register
 // @desc    Register a new user
 // @access  Public
@@ -25,10 +40,10 @@ router.post('/register', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
+      return res.status(400).json({ message: errors.array()[0].msg, errors: errors.array() });
     }
 
-    const { name, email, password, role } = req.body;
+    const { name, email, password } = req.body;
 
     const normalizedEmail = email.toLowerCase().trim();
 
@@ -38,12 +53,12 @@ router.post('/register', [
       return res.status(400).json({ message: 'User already exists' });
     }
 
-    // Create user
+    // Create user (always force public registrations to freelancer role)
     const user = await User.create({
       name,
       email: normalizedEmail,
       password,
-      role: role || 'freelancer'
+      role: 'freelancer'
     });
 
     const token = generateToken(user._id);
@@ -51,12 +66,7 @@ router.post('/register', [
     res.status(201).json({
       success: true,
       token,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        role: user.role
-      }
+      user: formatUserResponse(user)
     });
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
@@ -73,7 +83,7 @@ router.post('/login', [
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
+      return res.status(400).json({ message: errors.array()[0].msg, errors: errors.array() });
     }
 
     const { email, password } = req.body;
@@ -119,11 +129,6 @@ router.post('/login', [
       await createSampleDataForUser(user);
     }
 
-    // If this is one of the demo users and they have no sample data yet, create it
-    if (user && demoUsers[normalizedEmail]) {
-      await createSampleDataForUser(user);
-    }
-
     if (!user) {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
@@ -134,17 +139,17 @@ router.post('/login', [
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
+    // Ensure demo user has sample data after password verification
+    if (demoUsers[normalizedEmail]) {
+      await createSampleDataForUser(user);
+    }
+
     const token = generateToken(user._id);
 
     res.json({
       success: true,
       token,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        role: user.role
-      }
+      user: formatUserResponse(user)
     });
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
@@ -169,17 +174,26 @@ router.get('/me', protect, async (req, res) => {
 // @route   PUT /api/auth/profile
 // @desc    Update user profile
 // @access  Private
-router.put('/profile', protect, async (req, res) => {
+router.put('/profile', protect, [
+  body('name').optional().trim().notEmpty().withMessage('Name cannot be empty'),
+  body('hourlyRate').optional({ values: 'falsy' }).isFloat({ min: 0 }).withMessage('Hourly rate must be 0 or greater')
+], async (req, res) => {
   try {
-    const fieldsToUpdate = {
-      name: req.body.name,
-      companyName: req.body.companyName,
-      address: req.body.address,
-      phone: req.body.phone,
-      taxId: req.body.taxId,
-      hourlyRate: req.body.hourlyRate,
-      currency: req.body.currency
-    };
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ message: errors.array()[0].msg, errors: errors.array() });
+    }
+
+    const fieldsToUpdate = {};
+    const allowedFields = ['name', 'companyName', 'address', 'phone', 'taxId', 'currency'];
+    for (const field of allowedFields) {
+      if (req.body[field] !== undefined) {
+        fieldsToUpdate[field] = req.body[field];
+      }
+    }
+    if (req.body.hourlyRate !== undefined) {
+      fieldsToUpdate.hourlyRate = req.body.hourlyRate === '' ? 0 : Number(req.body.hourlyRate);
+    }
 
     const user = await User.findByIdAndUpdate(
       req.user.id,

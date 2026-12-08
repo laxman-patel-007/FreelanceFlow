@@ -1,5 +1,5 @@
 const express = require('express');
-const { body, validationResult } = require('express-validator');
+const { body } = require('express-validator');
 const Invoice = require('../models/Invoice');
 const TimeEntry = require('../models/TimeEntry');
 const Expense = require('../models/Expense');
@@ -8,16 +8,71 @@ const Project = require('../models/Project');
 const PDFDocument = require('pdfkit');
 const { protect } = require('../middleware/auth');
 const moment = require('moment');
+const {
+  isValidObjectId,
+  handleValidation,
+  pickFields,
+  normalizeOptionalValue,
+  normalizeOptionalNumber
+} = require('../utils/routeHelpers');
 
 const router = express.Router();
+const ALLOWED_INVOICE_FIELDS = [
+  'client',
+  'project',
+  'issueDate',
+  'dueDate',
+  'status',
+  'items',
+  'taxRate',
+  'discount',
+  'currency',
+  'notes',
+  'terms'
+];
+const VALID_INVOICE_STATUSES = ['draft', 'sent', 'paid', 'overdue', 'cancelled'];
 
 // All routes are protected
 router.use(protect);
 
-// Generate invoice number
+// Generate unique sequential invoice number even after deletions
 const generateInvoiceNumber = async () => {
-  const count = await Invoice.countDocuments();
-  return `INV-${String(count + 1).padStart(6, '0')}`;
+  const latest = await Invoice.findOne({ invoiceNumber: /^INV-\d+$/ })
+    .sort({ invoiceNumber: -1 })
+    .select('invoiceNumber');
+  const nextSeq = latest ? parseInt(latest.invoiceNumber.replace('INV-', ''), 10) + 1 : 1;
+  return `INV-${String(nextSeq).padStart(6, '0')}`;
+};
+
+// Normalize line items and calculate subtotal, tax, and grand total
+const computeInvoiceTotals = (rawItems = [], taxRate = 0, discount = 0, lateFee = 0) => {
+  const items = (Array.isArray(rawItems) ? rawItems : []).map((item) => {
+    const quantity = normalizeOptionalNumber(item.quantity, 0);
+    const rate = normalizeOptionalNumber(item.rate, 0);
+    const amount = item.amount !== undefined && item.amount !== '' ? Number(item.amount) : quantity * rate;
+    return {
+      description: item.description || '',
+      quantity,
+      rate,
+      amount: Number.isNaN(amount) ? 0 : amount
+    };
+  });
+  const subtotal = items.reduce((sum, item) => sum + item.amount, 0);
+  const safeTaxRate = normalizeOptionalNumber(taxRate, 0);
+  const safeDiscount = normalizeOptionalNumber(discount, 0);
+  const safeLateFee = normalizeOptionalNumber(lateFee, 0);
+  const taxAmount = (subtotal * safeTaxRate) / 100;
+  const total = subtotal + taxAmount - safeDiscount + safeLateFee;
+  return { items, subtotal, taxRate: safeTaxRate, taxAmount, discount: safeDiscount, total };
+};
+
+// Mark overdue invoices and compute late fee if past due
+const syncOverdueStatus = async (invoice) => {
+  if (invoice.status === 'sent' && invoice.dueDate < new Date() && invoice.paidAmount < invoice.total) {
+    invoice.status = 'overdue';
+    invoice.calculateLateFee();
+    await invoice.save();
+  }
 };
 
 // @route   GET /api/invoices
@@ -41,13 +96,8 @@ router.get('/', async (req, res) => {
       .populate('project', 'name')
       .sort({ issueDate: -1 });
 
-    // Update overdue invoices
-    for (let invoice of invoices) {
-      if (invoice.status === 'sent' && invoice.dueDate < new Date() && invoice.paidAmount < invoice.total) {
-        invoice.status = 'overdue';
-        invoice.calculateLateFee();
-        await invoice.save();
-      }
+    for (const invoice of invoices) {
+      await syncOverdueStatus(invoice);
     }
 
     res.json({ success: true, invoices });
@@ -61,22 +111,20 @@ router.get('/', async (req, res) => {
 // @access  Private
 router.get('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Invoice not found' });
+    }
     const invoice = await Invoice.findOne({ _id: req.params.id, user: req.user.id })
       .populate('client', 'name email phone company address taxId')
       .populate('project', 'name')
       .populate('timeEntries')
       .populate('expenses');
-    
+
     if (!invoice) {
       return res.status(404).json({ message: 'Invoice not found' });
     }
 
-    // Update overdue status
-    if (invoice.status === 'sent' && invoice.dueDate < new Date() && invoice.paidAmount < invoice.total) {
-      invoice.status = 'overdue';
-      invoice.calculateLateFee();
-      await invoice.save();
-    }
+    await syncOverdueStatus(invoice);
 
     res.json({ success: true, invoice });
   } catch (error) {
@@ -92,9 +140,9 @@ router.post('/', [
   body('dueDate').isISO8601().withMessage('Due date is required')
 ], async (req, res) => {
   try {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
+    if (handleValidation(req, res)) return;
+    if (!isValidObjectId(req.body.client)) {
+      return res.status(404).json({ message: 'Client not found' });
     }
 
     // Verify client belongs to user
@@ -103,23 +151,27 @@ router.post('/', [
       return res.status(404).json({ message: 'Client not found' });
     }
 
+    const payload = pickFields(req.body, ALLOWED_INVOICE_FIELDS);
+    payload.project = normalizeOptionalValue(payload.project);
+    if (payload.project) {
+      if (!isValidObjectId(payload.project)) {
+        return res.status(404).json({ message: 'Project not found' });
+      }
+      const project = await Project.findOne({ _id: payload.project, user: req.user.id });
+      if (!project) {
+        return res.status(404).json({ message: 'Project not found' });
+      }
+    }
+
     const invoiceNumber = await generateInvoiceNumber();
-    
-    // Calculate totals
-    const items = req.body.items || [];
-    const subtotal = items.reduce((sum, item) => sum + (item.amount || 0), 0);
-    const taxAmount = subtotal * (req.body.taxRate || 0) / 100;
-    const discount = req.body.discount || 0;
-    const total = subtotal + taxAmount - discount;
+    const totals = computeInvoiceTotals(payload.items, payload.taxRate, payload.discount);
 
     const invoice = await Invoice.create({
-      ...req.body,
+      ...payload,
+      ...totals,
       user: req.user.id,
       invoiceNumber,
-      subtotal,
-      taxAmount,
-      total,
-      currency: req.body.currency || req.user.currency || 'USD'
+      currency: payload.currency || req.user.currency || 'USD'
     });
 
     const populatedInvoice = await Invoice.findById(invoice._id)
@@ -137,6 +189,9 @@ router.post('/', [
 // @access  Private
 router.post('/:id/generate-from-time', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Invoice not found' });
+    }
     const invoice = await Invoice.findById(req.params.id);
     if (!invoice || invoice.user.toString() !== req.user.id) {
       return res.status(404).json({ message: 'Invoice not found' });
@@ -144,7 +199,7 @@ router.post('/:id/generate-from-time', async (req, res) => {
 
     const { timeEntryIds } = req.body;
     const timeEntries = await TimeEntry.find({
-      _id: { $in: timeEntryIds },
+      _id: { $in: timeEntryIds || [] },
       user: req.user.id,
       invoiced: false
     });
@@ -153,27 +208,22 @@ router.post('/:id/generate-from-time', async (req, res) => {
       return res.status(400).json({ message: 'No valid time entries found' });
     }
 
-    // Create invoice items from time entries
-    const items = timeEntries.map(entry => ({
+    const rawItems = timeEntries.map(entry => ({
       description: entry.description,
       quantity: entry.hours,
       rate: entry.hourlyRate,
       amount: entry.hours * entry.hourlyRate
     }));
 
-    const subtotal = items.reduce((sum, item) => sum + item.amount, 0);
-    const taxAmount = subtotal * (invoice.taxRate || 0) / 100;
-    const total = subtotal + taxAmount - (invoice.discount || 0);
+    const totals = computeInvoiceTotals(rawItems, invoice.taxRate, invoice.discount, invoice.lateFee);
+    invoice.items = totals.items;
+    invoice.subtotal = totals.subtotal;
+    invoice.taxAmount = totals.taxAmount;
+    invoice.total = totals.total;
+    invoice.timeEntries = timeEntries.map(e => e._id);
 
-    invoice.items = items;
-    invoice.subtotal = subtotal;
-    invoice.taxAmount = taxAmount;
-    invoice.total = total;
-    invoice.timeEntries = timeEntryIds;
-
-    // Mark time entries as invoiced
     await TimeEntry.updateMany(
-      { _id: { $in: timeEntryIds } },
+      { _id: { $in: invoice.timeEntries } },
       { invoiced: true, invoice: invoice._id }
     );
 
@@ -181,6 +231,7 @@ router.post('/:id/generate-from-time', async (req, res) => {
 
     const populatedInvoice = await Invoice.findById(invoice._id)
       .populate('client', 'name email')
+      .populate('project', 'name')
       .populate('timeEntries');
 
     res.json({ success: true, invoice: populatedInvoice });
@@ -192,8 +243,15 @@ router.post('/:id/generate-from-time', async (req, res) => {
 // @route   PUT /api/invoices/:id
 // @desc    Update invoice
 // @access  Private
-router.put('/:id', async (req, res) => {
+router.put('/:id', [
+  body('dueDate').optional().isISO8601().withMessage('Due date must be valid')
+], async (req, res) => {
   try {
+    if (handleValidation(req, res)) return;
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Invoice not found' });
+    }
+
     let invoice = await Invoice.findById(req.params.id);
 
     if (!invoice) {
@@ -204,17 +262,39 @@ router.put('/:id', async (req, res) => {
       return res.status(401).json({ message: 'Not authorized' });
     }
 
-    // Recalculate totals if items changed
-    if (req.body.items) {
-      const subtotal = req.body.items.reduce((sum, item) => sum + (item.amount || 0), 0);
-      const taxAmount = subtotal * (req.body.taxRate || invoice.taxRate || 0) / 100;
-      const discount = req.body.discount || invoice.discount || 0;
-      req.body.subtotal = subtotal;
-      req.body.taxAmount = taxAmount;
-      req.body.total = subtotal + taxAmount - discount;
+    const payload = pickFields(req.body, ALLOWED_INVOICE_FIELDS);
+    if (payload.client) {
+      if (!isValidObjectId(payload.client)) {
+        return res.status(404).json({ message: 'Client not found' });
+      }
+      const client = await Client.findOne({ _id: payload.client, user: req.user.id });
+      if (!client) {
+        return res.status(404).json({ message: 'Client not found' });
+      }
+    }
+    if ('project' in payload) {
+      payload.project = normalizeOptionalValue(payload.project);
+      if (payload.project) {
+        if (!isValidObjectId(payload.project)) {
+          return res.status(404).json({ message: 'Project not found' });
+        }
+        const project = await Project.findOne({ _id: payload.project, user: req.user.id });
+        if (!project) {
+          return res.status(404).json({ message: 'Project not found' });
+        }
+      }
     }
 
-    invoice = await Invoice.findByIdAndUpdate(req.params.id, req.body, {
+    // Recalculate totals whenever items, taxRate, or discount change
+    if (payload.items !== undefined || payload.taxRate !== undefined || payload.discount !== undefined) {
+      const nextItems = payload.items !== undefined ? payload.items : invoice.items;
+      const nextTaxRate = payload.taxRate !== undefined ? payload.taxRate : invoice.taxRate;
+      const nextDiscount = payload.discount !== undefined ? payload.discount : invoice.discount;
+      const totals = computeInvoiceTotals(nextItems, nextTaxRate, nextDiscount, invoice.lateFee);
+      Object.assign(payload, totals);
+    }
+
+    invoice = await Invoice.findByIdAndUpdate(req.params.id, payload, {
       new: true,
       runValidators: true
     }).populate('client', 'name email').populate('project', 'name');
@@ -230,6 +310,9 @@ router.put('/:id', async (req, res) => {
 // @access  Private
 router.get('/:id/pdf', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Invoice not found' });
+    }
     const invoice = await Invoice.findOne({ _id: req.params.id, user: req.user.id })
       .populate('client', 'name email phone company address')
       .populate('user', 'name companyName address phone taxId');
@@ -238,12 +321,7 @@ router.get('/:id/pdf', async (req, res) => {
       return res.status(404).json({ message: 'Invoice not found' });
     }
 
-    // Update overdue status and late fees
-    if (invoice.status === 'sent' && invoice.dueDate < new Date() && invoice.paidAmount < invoice.total) {
-      invoice.status = 'overdue';
-      invoice.calculateLateFee();
-      await invoice.save();
-    }
+    await syncOverdueStatus(invoice);
 
     const doc = new PDFDocument({ margin: 50 });
     res.setHeader('Content-Type', 'application/pdf');
@@ -258,22 +336,26 @@ router.get('/:id/pdf', async (req, res) => {
 
     // From (User/Freelancer)
     doc.fontSize(14).text('From:', { continued: false });
-    doc.fontSize(10).text(invoice.user.name || '');
-    if (invoice.user.companyName) doc.text(invoice.user.companyName);
-    if (invoice.user.address) {
+    doc.fontSize(10).text(invoice.user?.name || '');
+    if (invoice.user?.companyName) doc.text(invoice.user.companyName);
+    if (invoice.user?.address) {
       if (invoice.user.address.street) doc.text(invoice.user.address.street);
-      if (invoice.user.address.city) doc.text(`${invoice.user.address.city}, ${invoice.user.address.state || ''} ${invoice.user.address.zipCode || ''}`);
+      if (invoice.user.address.city) {
+        doc.text(`${invoice.user.address.city}, ${invoice.user.address.state || ''} ${invoice.user.address.zipCode || ''}`.trim());
+      }
     }
-    if (invoice.user.phone) doc.text(`Phone: ${invoice.user.phone}`);
+    if (invoice.user?.phone) doc.text(`Phone: ${invoice.user.phone}`);
     doc.moveDown();
 
     // To (Client)
     doc.fontSize(14).text('To:', { continued: false });
-    doc.fontSize(10).text(invoice.client.name);
-    if (invoice.client.company) doc.text(invoice.client.company);
-    if (invoice.client.address) {
+    doc.fontSize(10).text(invoice.client?.name || 'Client');
+    if (invoice.client?.company) doc.text(invoice.client.company);
+    if (invoice.client?.address) {
       if (invoice.client.address.street) doc.text(invoice.client.address.street);
-      if (invoice.client.address.city) doc.text(`${invoice.client.address.city}, ${invoice.client.address.state || ''} ${invoice.client.address.zipCode || ''}`);
+      if (invoice.client.address.city) {
+        doc.text(`${invoice.client.address.city}, ${invoice.client.address.state || ''} ${invoice.client.address.zipCode || ''}`.trim());
+      }
     }
     doc.moveDown();
 
@@ -288,67 +370,72 @@ router.get('/:id/pdf', async (req, res) => {
     doc.fontSize(12).text('Items:', { continued: false });
     doc.moveDown(0.5);
 
-    // Table header
-    doc.fontSize(10);
-    doc.text('Description', 50, doc.y);
-    doc.text('Qty', 350, doc.y);
-    doc.text('Rate', 400, doc.y);
-    doc.text('Amount', 450, doc.y, { align: 'right' });
-    doc.moveDown(0.3);
+    // Table header (align all columns on the same y baseline)
+    const headerY = doc.y;
+    doc.fontSize(10).font('Helvetica-Bold');
+    doc.text('Description', 50, headerY, { width: 280 });
+    doc.text('Qty', 340, headerY, { width: 50, align: 'right' });
+    doc.text('Rate', 395, headerY, { width: 70, align: 'right' });
+    doc.text('Amount', 470, headerY, { width: 80, align: 'right' });
+    doc.font('Helvetica');
+    doc.y = headerY + 16;
     doc.moveTo(50, doc.y).lineTo(550, doc.y).stroke();
-    doc.moveDown(0.3);
+    doc.y += 6;
 
     // Table rows
     invoice.items.forEach(item => {
       const startY = doc.y;
       doc.text(item.description || '', 50, startY, { width: 280 });
-      doc.text(String(item.quantity || 0), 350, startY);
-      doc.text(`${invoice.currency} ${(item.rate || 0).toFixed(2)}`, 400, startY);
-      doc.text(`${invoice.currency} ${(item.amount || 0).toFixed(2)}`, 450, startY, { align: 'right' });
-      doc.moveDown();
+      const descEndY = doc.y;
+      doc.text(String(item.quantity || 0), 340, startY, { width: 50, align: 'right' });
+      doc.text(`${invoice.currency} ${(item.rate || 0).toFixed(2)}`, 395, startY, { width: 70, align: 'right' });
+      doc.text(`${invoice.currency} ${(item.amount || 0).toFixed(2)}`, 470, startY, { width: 80, align: 'right' });
+      doc.y = Math.max(descEndY, startY + 16) + 4;
     });
 
-    doc.moveDown();
+    doc.moveDown(0.5);
     doc.moveTo(50, doc.y).lineTo(550, doc.y).stroke();
     doc.moveDown(0.5);
 
     // Totals
-    doc.text(`Subtotal: ${invoice.currency} ${invoice.subtotal.toFixed(2)}`, { align: 'right' });
+    doc.text(`Subtotal: ${invoice.currency} ${invoice.subtotal.toFixed(2)}`, 50, doc.y, { width: 500, align: 'right' });
     if (invoice.taxRate > 0) {
-      doc.text(`Tax (${invoice.taxRate}%): ${invoice.currency} ${invoice.taxAmount.toFixed(2)}`, { align: 'right' });
+      doc.text(`Tax (${invoice.taxRate}%): ${invoice.currency} ${invoice.taxAmount.toFixed(2)}`, 50, doc.y, { width: 500, align: 'right' });
     }
     if (invoice.discount > 0) {
-      doc.text(`Discount: ${invoice.currency} -${invoice.discount.toFixed(2)}`, { align: 'right' });
+      doc.text(`Discount: ${invoice.currency} -${invoice.discount.toFixed(2)}`, 50, doc.y, { width: 500, align: 'right' });
     }
     if (invoice.lateFee > 0) {
-      doc.text(`Late Fee: ${invoice.currency} ${invoice.lateFee.toFixed(2)}`, { align: 'right' });
+      doc.text(`Late Fee: ${invoice.currency} ${invoice.lateFee.toFixed(2)}`, 50, doc.y, { width: 500, align: 'right' });
     }
     doc.fontSize(12).font('Helvetica-Bold');
-    doc.text(`Total: ${invoice.currency} ${invoice.total.toFixed(2)}`, { align: 'right' });
+    doc.text(`Total: ${invoice.currency} ${invoice.total.toFixed(2)}`, 50, doc.y, { width: 500, align: 'right' });
     doc.font('Helvetica').fontSize(10);
 
     if (invoice.paidAmount > 0) {
-      doc.text(`Paid: ${invoice.currency} ${invoice.paidAmount.toFixed(2)}`, { align: 'right' });
-      doc.text(`Balance Due: ${invoice.currency} ${(invoice.total - invoice.paidAmount).toFixed(2)}`, { align: 'right' });
+      doc.text(`Paid: ${invoice.currency} ${invoice.paidAmount.toFixed(2)}`, 50, doc.y, { width: 500, align: 'right' });
+      doc.text(`Balance Due: ${invoice.currency} ${(invoice.total - invoice.paidAmount).toFixed(2)}`, 50, doc.y, { width: 500, align: 'right' });
     }
 
     doc.moveDown(2);
 
     // Notes and terms
     if (invoice.notes) {
-      doc.fontSize(10).text('Notes:', { continued: false });
+      doc.fontSize(10).text('Notes:', 50, doc.y, { continued: false });
       doc.text(invoice.notes);
       doc.moveDown();
     }
 
     if (invoice.terms) {
-      doc.fontSize(10).text('Terms:', { continued: false });
+      doc.fontSize(10).text('Terms:', 50, doc.y, { continued: false });
       doc.text(invoice.terms);
     }
 
     doc.end();
   } catch (error) {
-    res.status(500).json({ message: 'Server error', error: error.message });
+    if (!res.headersSent) {
+      res.status(500).json({ message: 'Server error', error: error.message });
+    }
   }
 });
 
@@ -357,20 +444,32 @@ router.get('/:id/pdf', async (req, res) => {
 // @access  Private
 router.put('/:id/status', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Invoice not found' });
+    }
+    const { status } = req.body;
+    if (!VALID_INVOICE_STATUSES.includes(status)) {
+      return res.status(400).json({ message: 'Invalid invoice status' });
+    }
+
     const invoice = await Invoice.findById(req.params.id);
     if (!invoice || invoice.user.toString() !== req.user.id) {
       return res.status(404).json({ message: 'Invoice not found' });
     }
 
-    invoice.status = req.body.status;
-    if (req.body.status === 'paid' && !invoice.paidDate) {
+    invoice.status = status;
+    if (status === 'paid' && !invoice.paidDate) {
       invoice.paidDate = new Date();
       invoice.paidAmount = invoice.total;
     }
 
     await invoice.save();
 
-    res.json({ success: true, invoice });
+    const populatedInvoice = await Invoice.findById(invoice._id)
+      .populate('client', 'name email company')
+      .populate('project', 'name');
+
+    res.json({ success: true, invoice: populatedInvoice });
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
   }
@@ -381,6 +480,9 @@ router.put('/:id/status', async (req, res) => {
 // @access  Private
 router.delete('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Invoice not found' });
+    }
     const invoice = await Invoice.findById(req.params.id);
     if (!invoice || invoice.user.toString() !== req.user.id) {
       return res.status(404).json({ message: 'Invoice not found' });

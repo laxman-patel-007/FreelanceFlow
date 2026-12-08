@@ -1,10 +1,18 @@
 const express = require('express');
-const { body, validationResult } = require('express-validator');
+const { body } = require('express-validator');
 const Expense = require('../models/Expense');
 const Project = require('../models/Project');
 const { protect } = require('../middleware/auth');
+const {
+  isValidObjectId,
+  handleValidation,
+  pickFields,
+  normalizeOptionalValue,
+  normalizeOptionalNumber
+} = require('../utils/routeHelpers');
 
 const router = express.Router();
+const ALLOWED_EXPENSE_FIELDS = ['project', 'description', 'amount', 'category', 'date', 'receipt', 'billable'];
 
 // All routes are protected
 router.use(protect);
@@ -44,10 +52,13 @@ router.get('/', async (req, res) => {
 // @access  Private
 router.get('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Expense not found' });
+    }
     const expense = await Expense.findOne({ _id: req.params.id, user: req.user.id })
       .populate('project', 'name')
       .populate('client', 'name');
-    
+
     if (!expense) {
       return res.status(404).json({ message: 'Expense not found' });
     }
@@ -67,22 +78,28 @@ router.post('/', [
   body('date').optional().isISO8601().withMessage('Date must be valid')
 ], async (req, res) => {
   try {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
+    if (handleValidation(req, res)) return;
+
+    const payload = pickFields(req.body, ALLOWED_EXPENSE_FIELDS);
+    payload.project = normalizeOptionalValue(payload.project);
+    payload.amount = normalizeOptionalNumber(payload.amount, 0);
 
     // If project is provided, verify it belongs to user and get client
-    if (req.body.project) {
-      const project = await Project.findOne({ _id: req.body.project, user: req.user.id });
+    if (payload.project) {
+      if (!isValidObjectId(payload.project)) {
+        return res.status(404).json({ message: 'Project not found' });
+      }
+      const project = await Project.findOne({ _id: payload.project, user: req.user.id });
       if (!project) {
         return res.status(404).json({ message: 'Project not found' });
       }
-      req.body.client = project.client;
+      payload.client = project.client;
+    } else {
+      payload.client = null;
     }
 
     const expense = await Expense.create({
-      ...req.body,
+      ...payload,
       user: req.user.id
     });
 
@@ -99,8 +116,15 @@ router.post('/', [
 // @route   PUT /api/expenses/:id
 // @desc    Update expense
 // @access  Private
-router.put('/:id', async (req, res) => {
+router.put('/:id', [
+  body('amount').optional().isFloat({ min: 0 }).withMessage('Amount must be a positive number')
+], async (req, res) => {
   try {
+    if (handleValidation(req, res)) return;
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Expense not found' });
+    }
+
     let expense = await Expense.findById(req.params.id);
 
     if (!expense) {
@@ -111,7 +135,27 @@ router.put('/:id', async (req, res) => {
       return res.status(401).json({ message: 'Not authorized' });
     }
 
-    expense = await Expense.findByIdAndUpdate(req.params.id, req.body, {
+    const payload = pickFields(req.body, ALLOWED_EXPENSE_FIELDS);
+    if ('project' in payload) {
+      payload.project = normalizeOptionalValue(payload.project);
+      if (payload.project) {
+        if (!isValidObjectId(payload.project)) {
+          return res.status(404).json({ message: 'Project not found' });
+        }
+        const project = await Project.findOne({ _id: payload.project, user: req.user.id });
+        if (!project) {
+          return res.status(404).json({ message: 'Project not found' });
+        }
+        payload.client = project.client;
+      } else {
+        payload.client = null;
+      }
+    }
+    if ('amount' in payload) {
+      payload.amount = normalizeOptionalNumber(payload.amount, expense.amount);
+    }
+
+    expense = await Expense.findByIdAndUpdate(req.params.id, payload, {
       new: true,
       runValidators: true
     }).populate('project', 'name').populate('client', 'name');
@@ -127,6 +171,9 @@ router.put('/:id', async (req, res) => {
 // @access  Private
 router.delete('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Expense not found' });
+    }
     const expense = await Expense.findById(req.params.id);
 
     if (!expense) {

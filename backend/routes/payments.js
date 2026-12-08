@@ -1,10 +1,12 @@
 const express = require('express');
-const { body, validationResult } = require('express-validator');
+const { body } = require('express-validator');
 const Payment = require('../models/Payment');
 const Invoice = require('../models/Invoice');
 const { protect } = require('../middleware/auth');
+const { isValidObjectId, handleValidation, pickFields, normalizeOptionalNumber } = require('../utils/routeHelpers');
 
 const router = express.Router();
+const ALLOWED_PAYMENT_FIELDS = ['invoice', 'amount', 'paymentDate', 'paymentMethod', 'reference', 'notes'];
 
 // All routes are protected
 router.use(protect);
@@ -41,10 +43,13 @@ router.get('/', async (req, res) => {
 // @access  Private
 router.get('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Payment not found' });
+    }
     const payment = await Payment.findOne({ _id: req.params.id, user: req.user.id })
       .populate('invoice', 'invoiceNumber total')
       .populate('client', 'name email');
-    
+
     if (!payment) {
       return res.status(404).json({ message: 'Payment not found' });
     }
@@ -60,13 +65,13 @@ router.get('/:id', async (req, res) => {
 // @access  Private
 router.post('/', [
   body('invoice').notEmpty().withMessage('Invoice is required'),
-  body('amount').isFloat({ min: 0 }).withMessage('Amount must be a positive number'),
+  body('amount').isFloat({ gt: 0 }).withMessage('Amount must be greater than 0'),
   body('paymentDate').isISO8601().withMessage('Payment date is required')
 ], async (req, res) => {
   try {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
+    if (handleValidation(req, res)) return;
+    if (!isValidObjectId(req.body.invoice)) {
+      return res.status(404).json({ message: 'Invoice not found' });
     }
 
     // Verify invoice belongs to user
@@ -75,8 +80,11 @@ router.post('/', [
       return res.status(404).json({ message: 'Invoice not found' });
     }
 
+    const payload = pickFields(req.body, ALLOWED_PAYMENT_FIELDS);
+    payload.amount = normalizeOptionalNumber(payload.amount, 0);
+
     const payment = await Payment.create({
-      ...req.body,
+      ...payload,
       user: req.user.id,
       client: invoice.client
     });
@@ -102,31 +110,40 @@ router.post('/', [
 // @route   PUT /api/payments/:id
 // @desc    Update payment
 // @access  Private
-router.put('/:id', async (req, res) => {
+router.put('/:id', [
+  body('amount').optional().isFloat({ gt: 0 }).withMessage('Amount must be greater than 0')
+], async (req, res) => {
   try {
+    if (handleValidation(req, res)) return;
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Payment not found' });
+    }
+
     const payment = await Payment.findById(req.params.id);
     if (!payment || payment.user.toString() !== req.user.id) {
       return res.status(404).json({ message: 'Payment not found' });
     }
 
     const oldAmount = payment.amount;
-    payment.amount = req.body.amount || payment.amount;
-    payment.paymentDate = req.body.paymentDate || payment.paymentDate;
-    payment.paymentMethod = req.body.paymentMethod || payment.paymentMethod;
-    payment.reference = req.body.reference || payment.reference;
-    payment.notes = req.body.notes || payment.notes;
+    const nextAmount = normalizeOptionalNumber(req.body.amount);
+    if (nextAmount !== null) payment.amount = nextAmount;
+    if (req.body.paymentDate !== undefined) payment.paymentDate = req.body.paymentDate;
+    if (req.body.paymentMethod !== undefined) payment.paymentMethod = req.body.paymentMethod;
+    if (req.body.reference !== undefined) payment.reference = req.body.reference;
+    if (req.body.notes !== undefined) payment.notes = req.body.notes;
 
     await payment.save();
 
     // Update invoice paid amount
     const invoice = await Invoice.findById(payment.invoice);
     if (invoice) {
-      invoice.paidAmount = (invoice.paidAmount || 0) - oldAmount + payment.amount;
+      invoice.paidAmount = Math.max(0, (invoice.paidAmount || 0) - oldAmount + payment.amount);
       if (invoice.paidAmount >= invoice.total) {
         invoice.status = 'paid';
         invoice.paidDate = payment.paymentDate;
-      } else if (invoice.paidAmount > 0) {
+      } else {
         invoice.status = invoice.dueDate < new Date() ? 'overdue' : 'sent';
+        invoice.paidDate = null;
       }
       await invoice.save();
     }
@@ -146,6 +163,9 @@ router.put('/:id', async (req, res) => {
 // @access  Private
 router.delete('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Payment not found' });
+    }
     const payment = await Payment.findById(req.params.id);
     if (!payment || payment.user.toString() !== req.user.id) {
       return res.status(404).json({ message: 'Payment not found' });

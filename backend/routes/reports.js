@@ -8,6 +8,22 @@ const moment = require('moment');
 
 const router = express.Router();
 
+// Build inclusive date filter covering the entire end date when YYYY-MM-DD is provided
+function buildDateRangeFilter(startDate, endDate) {
+  const filter = {};
+  if (startDate) {
+    filter.$gte = new Date(startDate);
+  }
+  if (endDate) {
+    const end = new Date(endDate);
+    if (typeof endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      end.setUTCHours(23, 59, 59, 999);
+    }
+    filter.$lte = end;
+  }
+  return filter;
+}
+
 // All routes are protected
 router.use(protect);
 
@@ -20,9 +36,7 @@ router.get('/earnings', async (req, res) => {
     const query = { user: req.user.id };
 
     if (startDate || endDate) {
-      query.paymentDate = {};
-      if (startDate) query.paymentDate.$gte = new Date(startDate);
-      if (endDate) query.paymentDate.$lte = new Date(endDate);
+      query.paymentDate = buildDateRangeFilter(startDate, endDate);
     }
 
     const payments = await Payment.find(query);
@@ -54,11 +68,12 @@ router.get('/earnings', async (req, res) => {
 router.get('/tax-estimate', async (req, res) => {
   try {
     const { year, taxRate } = req.query;
-    const yearToUse = year || moment().year();
-    const taxRateToUse = parseFloat(taxRate) || 0.25; // Default 25%
+    const yearToUse = parseInt(year, 10) || moment().year();
+    const parsedRate = parseFloat(taxRate);
+    const taxRateToUse = Number.isNaN(parsedRate) ? 0.25 : Math.max(0, parsedRate);
 
-    const startDate = new Date(`${yearToUse}-01-01`);
-    const endDate = new Date(`${yearToUse}-12-31`);
+    const startDate = new Date(`${yearToUse}-01-01T00:00:00.000Z`);
+    const endDate = new Date(`${yearToUse}-12-31T23:59:59.999Z`);
 
     // Get all payments for the year
     const payments = await Payment.find({
@@ -107,9 +122,7 @@ router.get('/time-summary', async (req, res) => {
 
     if (project) query.project = project;
     if (startDate || endDate) {
-      query.date = {};
-      if (startDate) query.date.$gte = new Date(startDate);
-      if (endDate) query.date.$lte = new Date(endDate);
+      query.date = buildDateRangeFilter(startDate, endDate);
     }
 
     const timeEntries = await TimeEntry.find(query)
@@ -152,9 +165,7 @@ router.get('/invoice-summary', async (req, res) => {
     const query = { user: req.user.id };
 
     if (startDate || endDate) {
-      query.issueDate = {};
-      if (startDate) query.issueDate.$gte = new Date(startDate);
-      if (endDate) query.issueDate.$lte = new Date(endDate);
+      query.issueDate = buildDateRangeFilter(startDate, endDate);
     }
 
     const invoices = await Invoice.find(query);

@@ -1,9 +1,11 @@
 const express = require('express');
-const { body, validationResult } = require('express-validator');
+const { body } = require('express-validator');
 const Client = require('../models/Client');
 const { protect } = require('../middleware/auth');
+const { isValidObjectId, handleValidation, pickFields } = require('../utils/routeHelpers');
 
 const router = express.Router();
+const ALLOWED_CLIENT_FIELDS = ['name', 'email', 'phone', 'company', 'address', 'taxId', 'notes', 'status'];
 
 // All routes are protected
 router.use(protect);
@@ -25,8 +27,11 @@ router.get('/', async (req, res) => {
 // @access  Private
 router.get('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Client not found' });
+    }
     const client = await Client.findOne({ _id: req.params.id, user: req.user.id });
-    
+
     if (!client) {
       return res.status(404).json({ message: 'Client not found' });
     }
@@ -45,13 +50,11 @@ router.post('/', [
   body('email').isEmail().withMessage('Please include a valid email')
 ], async (req, res) => {
   try {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
-    }
+    if (handleValidation(req, res)) return;
 
+    const payload = pickFields(req.body, ALLOWED_CLIENT_FIELDS);
     const client = await Client.create({
-      ...req.body,
+      ...payload,
       user: req.user.id
     });
 
@@ -64,8 +67,16 @@ router.post('/', [
 // @route   PUT /api/clients/:id
 // @desc    Update client
 // @access  Private
-router.put('/:id', async (req, res) => {
+router.put('/:id', [
+  body('name').optional().trim().notEmpty().withMessage('Client name cannot be empty'),
+  body('email').optional().isEmail().withMessage('Please include a valid email')
+], async (req, res) => {
   try {
+    if (handleValidation(req, res)) return;
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Client not found' });
+    }
+
     let client = await Client.findById(req.params.id);
 
     if (!client) {
@@ -77,7 +88,8 @@ router.put('/:id', async (req, res) => {
       return res.status(401).json({ message: 'Not authorized' });
     }
 
-    client = await Client.findByIdAndUpdate(req.params.id, req.body, {
+    const payload = pickFields(req.body, ALLOWED_CLIENT_FIELDS);
+    client = await Client.findByIdAndUpdate(req.params.id, payload, {
       new: true,
       runValidators: true
     });
@@ -93,6 +105,9 @@ router.put('/:id', async (req, res) => {
 // @access  Private
 router.delete('/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Client not found' });
+    }
     const client = await Client.findById(req.params.id);
 
     if (!client) {

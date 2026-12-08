@@ -5,6 +5,7 @@ const Payment = require('../models/Payment');
 const TimeEntry = require('../models/TimeEntry');
 const Expense = require('../models/Expense');
 const { protect, authorize } = require('../middleware/auth');
+const { isValidObjectId } = require('../utils/routeHelpers');
 const moment = require('moment');
 
 const router = express.Router();
@@ -90,6 +91,9 @@ router.get('/users', async (req, res) => {
 // @access  Private/Admin
 router.get('/users/:id', async (req, res) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'User not found' });
+    }
     const user = await User.findById(req.params.id).select('-password');
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
