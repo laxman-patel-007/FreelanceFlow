@@ -181,7 +181,7 @@ const Reports = () => {
                   <ResponsiveContainer width="100%" height={200}>
                     <BarChart data={Object.entries(timeSummary.projectHours).map(([name, hours]) => ({ name, hours }))}>
                       <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="name" />
+                      <XAxis dataKey="name" interval={0} />
                       <YAxis />
                       <Tooltip />
                       <Bar dataKey="hours" fill="#27ae60" />

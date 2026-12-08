@@ -45,7 +45,12 @@ const Home = () => {
         !query ||
         f.name.toLowerCase().includes(query) ||
         f.skill.toLowerCase().includes(query) ||
-        f.username.toLowerCase().includes(query);
+        f.username.toLowerCase().includes(query) ||
+        gigsWithSeller.some(
+          (g) =>
+            g.sellerId === f.id &&
+            (g.title.toLowerCase().includes(query) || g.category.toLowerCase().includes(query))
+        );
       const matchesCategory =
         !cat ||
         f.skill.toLowerCase().includes(cat) ||
