@@ -50,11 +50,31 @@ async function connectDB() {
 }
 
 // Health check endpoint
-app.get('/api/health', (req, res) => {
-  res.json({
-    status: 'ok',
-    database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected'
-  });
+app.get('/api/health', async (req, res) => {
+  try {
+    await connectDB();
+
+    if (mongoose.connection.readyState === 1) {
+      return res.status(200).json({
+        status: 'ok',
+        database: 'connected'
+      });
+    }
+
+    console.error('Health check failed: database not connected (readyState=%d)', mongoose.connection.readyState);
+    return res.status(503).json({
+      status: 'error',
+      database: 'disconnected'
+    });
+  } catch (error) {
+    const safeMessage = (error && error.message ? error.message : 'Unknown database error')
+      .replace(/mongodb(\+srv)?:\/\/\S+/gi, '[redacted]');
+    console.error('Health check database connection error:', safeMessage);
+    return res.status(503).json({
+      status: 'error',
+      database: 'disconnected'
+    });
+  }
 });
 
 // Ensure MongoDB connection is ready before handling API routes
